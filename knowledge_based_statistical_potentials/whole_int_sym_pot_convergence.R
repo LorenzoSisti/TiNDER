@@ -1,18 +1,15 @@
-### TODO: Adding a script that,based on the symmetric whole-interface calculation scripts, computes a saturation script
-### I need to start from scratch as the brutta copia was definitely illeggibile ( mi sono pure perso dei pezzi vb)
-
 #########################################################################################
-# CONVERGENZA DEL POTENZIALE STATISTICO SIMMETRICO WHOLE-INTERFACE
-# 1) Calcola i contatti (SC-centroid) una sola volta per tutti i PDB
-# 2) Per ogni seed e per ogni numero di partizioni n, divide il dataset in n gruppi
-# 3) Per ogni gruppo calcola il potenziale simmetrico whole-interface (part = "all")
+# MEASURING THE SIGNAL CONVERGENCE OF THE WHOLE-INTERFACE, SYMMETRIC POTENTIAL.
+# 1) Compute contacts (SC-centroid) once for all PDBs.
+# 2) For each seed and for each number of partitions n, it divides the dataset into n groups.
+# 3) For each group, calculate the whole-interface symmetric potential. (part = "all")
 #########################################################################################
 
 ### Required libraries
 pacman::p_load(bio3d, dplyr, future, furrr, purrr, progressr,
                tidyr, data.table, ggplot2, latex2exp)
 
-# Define the path to a custom function files
+# Define the path to the custom function files
 source("/Users/lorenzosisti/TiNDER/functions.R")
 
 ### Set up parallelization to speed up computation
@@ -25,42 +22,44 @@ pdb_dir <- "/Users/lorenzosisti/Downloads/database_settembre_renamed/"
 results_dir <- "/Users/lorenzosisti/TiNDER/data/whole_int_sym_pot_convergence"
 dir.create(results_dir, showWarnings = FALSE)
 
-S <- 0.02
-repr <- "sc_centroid"
-REPR_PARAMS <- list(
-  sc_centroid = list(cutoff = 8.5)
-)
+S <- 0.02 # Dampening parameter for Sippl correction
+repr <- "sc_centroid" # Coarse-graining level
+REPR_PARAMS <- list(sc_centroid = list(cutoff = 8.5)) # Cutoff distance for contacts
 
-amino_acids <- c("ARG", "LYS", "ASN", "ASP", "GLN", "GLU", "HIS", "PRO", "TYR", "TRP",
-                 "SER", "THR", "GLY", "ALA", "MET", "CYS", "PHE", "LEU", "VAL", "ILE")
+# Amino acids ordered according to the Kyte-Doolittle hydrophobicity scale
+amino_acids <- c("ARG", "LYS", "ASN", "ASP", "GLN", "GLU", "HIS", "PRO", "TYR", "TRP", "SER", "THR", "GLY", "ALA", "MET", "CYS", "PHE", "LEU", "VAL", "ILE")
 
 seed_list <- c(101, 123, 202, 303, 404, 505, 606, 707, 808, 909)
 partitioning_numbers <- c(2, 3, 5, 8, 13, 21, 34, 55, 89, 144)
 pdbL <- list.files(pdb_dir, pattern = "\\.pdb$", full.names = TRUE)
 
 
-### Generate a contacts dataframe (identica allo script whole-interface)
+### Generate a contacts dataframe
 ### N.B. This function relies on the renumber_ab_chains() function (see functions.R)
 gen_df_contacts <- function(pdb_path, representation = "sc_centroid") {
+  
   aa <- aa.table$aa3[1:20]
   cutoff <- REPR_PARAMS[[representation]]$cutoff
   file_name <- basename(pdb_path)
+  
   tryCatch({
+    
     pdb_aus <- read.pdb(pdb_path)
-    renumbered_df <- renumber_ab_chains(pdb_aus, pdb_path, log_file = "errors.log",
-                                        representation = representation)
+    renumbered_df <- renumber_ab_chains(pdb_aus, pdb_path, log_file = "errors.log", representation = representation)
+    
     if (!renumbered_df$ok) {
       return(list(ok = FALSE, filename = file_name, path = pdb_path, error = renumbered_df$error))
     }
+    
     dt_coord <- as.data.table(renumbered_df$df_coord_renumbered)
     
     if (representation == "all_atom") {
       dt_points <- dt_coord[, .(chain, resno, resid, region, x, y, z)]
     } else {
-      dt_points <- dt_coord[, .(x = mean(x), y = mean(y), z = mean(z)),
-                            by = .(chain, resno, resid, region)]
+      dt_points <- dt_coord[, .(x = mean(x), y = mean(y), z = mean(z)), by = .(chain, resno, resid, region)]
     }
-    dt_ab <- dt_points[chain %in% c("H", "L")]
+    
+    dt_ab <- dt_points[chain %in% c("H", "L")] # N.B. The assumption is that the heavy and light chains are named H and L, and Chothia-numbered
     dt_ag <- dt_points[!chain %in% c("H", "L")]
     
     # Build pdb_id
@@ -68,15 +67,15 @@ gen_df_contacts <- function(pdb_path, representation = "sc_centroid") {
     ch_l  <- dt_ab[chain == "L", unique(chain)]
     ch_ag <- dt_ag[, unique(chain)]
     pdb_id_str <- paste(tools::file_path_sans_ext(file_name), ch_h, ch_l, ch_ag, sep = "_")
-    
     dt_contacts <- gen_unique_residue_contacts(dt_ab, dt_ag, cutoff)
+    
     if (is.null(dt_contacts)) {
       return(list(ok = FALSE, filename = file_name, path = pdb_path, error = "no contacts"))
     }
+    
     dt_contacts <- dt_contacts[resid_ab %in% aa & resid_ag %in% aa] |>
       _[, pdb_id := pdb_id_str] |>
-      setcolorder(c("pdb_id", "resid_ab", "resno_ab", "chain_ab", "region_ab",
-                    "resid_ag", "resno_ag", "chain_ag"))
+      setcolorder(c("pdb_id", "resid_ab", "resno_ab", "chain_ab", "region_ab", "resid_ag", "resno_ag", "chain_ag"))
     
     return(list(ok = TRUE, contacts = dt_contacts))
   }, error = function(e) {
@@ -85,7 +84,7 @@ gen_df_contacts <- function(pdb_path, representation = "sc_centroid") {
 }
 
 
-### Symmetric potential (identica allo script whole-interface)
+### Symmetric potential
 get_symmetric_potential <- function(df_contacts, part = 'all', sigma = S) {
   df_contacts <- copy(df_contacts)
   aa <- aa.table$aa3[1:20]
@@ -104,21 +103,21 @@ get_symmetric_potential <- function(df_contacts, part = 'all', sigma = S) {
     df_contacts <- df_contacts[region_ab == part]
   }
   
-  # Etichetta non ordinata per ogni contatto: resid_i <= resid_j alfabeticamente
   df_contacts <- df_contacts |>
     _[, `:=`(
       resid_i = fifelse(resid_ab <= resid_ag, resid_ab, resid_ag),
       resid_j = fifelse(resid_ab <= resid_ag, resid_ag, resid_ab)
     )]
   
-  # F(x,y): frequenza osservata della coppia non ordinata
+  # F(x,y): observed frequency of the unordered pair
   df_fxy <- df_contacts[, .(count = .N), by = .(resid_i, resid_j)][, freq := count / sum(count)]
   
-  # F(x): UNICA distribuzione marginale, ottenuta mettendo insieme ab e ag
+  # F(x): SINGLE marginal distribution, obtained by putting together ab and ag
   df_pool <- rbindlist(list(
     df_contacts[, .(resid = resid_ab)],
     df_contacts[, .(resid = resid_ag)]
   ))
+  
   df_f <- df_pool[, .(count = .N), by = resid][, freq := count / sum(count)]
   
   freq_i_dt <- df_f[, .(resid_i = resid, freq_i = freq)]
@@ -145,9 +144,8 @@ get_symmetric_potential <- function(df_contacts, part = 'all', sigma = S) {
   return(df_potential_complete)
 }
 
-
 ################################################################################
-### 1) CONTATTI PER TUTTI I PDB (calcolati una sola volta)
+### (1) Compute contacts for all PDBs
 ################################################################################
 
 cat("\n>>> Representation:", repr, "| cutoff:", REPR_PARAMS[[repr]]$cutoff, "A\n")
@@ -170,7 +168,7 @@ if (length(failed_files) > 0) {
   writeLines(failed_files, file.path(results_dir, "failed_files.txt"))
 }
 
-# idcol: tiene traccia del percorso del PDB di origine, serve per filtrare per gruppo
+# idcol: tracks the path of the source PDB, and is used for filtering by group
 df_contacts <- rbindlist(
   map(valid_results, "contacts"),
   use.names = TRUE,
@@ -179,13 +177,10 @@ df_contacts <- rbindlist(
 fwrite(df_contacts, file.path(results_dir, "df_contacts.csv"))
 setkey(df_contacts, pdb_path)
 
-# Usiamo solo i PDB validi per costruire i gruppi
+# Use only valid results
 pdbL <- names(valid_results)
 
-
-################################################################################
-### 2) SPLIT DEL DATASET + POTENZIALE SIMMETRICO PER OGNI GRUPPO
-################################################################################
+### (2) Dataset split + potential calculation
 
 for (i in seq_along(seed_list)) {
   
@@ -196,16 +191,14 @@ for (i in seq_along(seed_list)) {
     set.seed(current_seed)
     shuffled_files <- sample(pdbL)
     
-    # Calcola quanti file per gruppo (floor)
+    # Compute how many files for group
     files_per_group <- floor(length(shuffled_files) / n)
-    
-    # Prendi solo i file che useremo (gli altri verranno ignorati)
     usable_files <- shuffled_files[1:(files_per_group * n)]
     
-    # Crea i gruppi (lista di vettori di percorsi)
+    # Split groups
     split_groups <- split(usable_files, rep(1:n, each = files_per_group))
     
-    # Ogni run con seed diversa avrà una directory dedicata
+    # Dedicate a directory for each split
     split_dir <- file.path(results_dir, paste0("seed_", current_seed), paste0("split_", n))
     dir.create(split_dir, recursive = TRUE, showWarnings = FALSE)
     
@@ -213,54 +206,47 @@ for (i in seq_along(seed_list)) {
     
     for (j in seq_along(split_groups)) {
       
-      # 1. Scrivi l'elenco dei PDB del gruppo (un percorso per riga)
+      # 1. Write the PDB list for each group
       files_for_this_group <- split_groups[[j]]
-      writeLines(files_for_this_group,
-                 con = file.path(split_dir, paste0("group_", j, ".txt")))
+      writeLines(files_for_this_group, con = file.path(split_dir, paste0("group_", j, ".txt")))
       
-      # 2. Contatti dei soli PDB di questo gruppo
+      # 2. Select the contact just for this group
       df_contacts_group <- df_contacts[pdb_path %in% files_for_this_group]
       
-      # 3. Potenziale simmetrico whole-interface del gruppo
+      # 3. Compute potential per group
       sym_potentials_split[[j]] <- get_symmetric_potential(df_contacts_group, part = "all") |>
         _[, `:=`(seed = current_seed, split = n, group = j)]
     }
     
-    # Potenziali di tutti i gruppi di questo split in un unico dataframe long
+    # Merge everything in a long format dataset
     df_sym_potential_split <- rbindlist(sym_potentials_split)
     saveRDS(df_sym_potential_split, file.path(split_dir, "whole_int_sym_potential.rds"))
     fwrite(df_sym_potential_split,  file.path(split_dir, "whole_int_sym_potential.csv"))
     
-    # Salva il seed usato per tracciabilità
+    # Save seed for backtracing
     cat("Seed usata:", current_seed, "\n", file = file.path(split_dir, "seed_used.txt"))
     
-    cat("Seed", current_seed, "| split", n, ": calcolati", length(split_groups),
-        "potenziali simmetrici in", split_dir, "\n")
+    cat("Seed", current_seed, "| split", n, ": calcolati", length(split_groups), "potenziali simmetrici in", split_dir, "\n")
   }
 }
 
 ################################################################################
-### SECONDO BLOCCO: SATURAZIONE DEL POTENZIALE SIMMETRICO WHOLE-INTERFACE
-### (da incollare in coda allo script di analisi)
+### (2): Potential saturation
 ################################################################################
 
-# Cartella prodotta dallo script di split + potenziali
 convergence_dir <- "/Users/lorenzosisti/TiNDER/data/whole_int_sym_pot_convergence"
 results_dir <- "/Users/lorenzosisti/TiNDER/data/whole_int_sym_pot_convergence_analysis"
 dir.create(results_dir, showWarnings = FALSE)
 
-# Numero totale di PDB che hanno prodotto contatti (dal csv dei contatti)
+# Number of PDB producing contacts
 df_contacts <- fread(file.path(convergence_dir, "df_contacts.csv"))
 n_total <- uniqueN(df_contacts$pdb_path)
 
-# ---- Leggo i potenziali simmetrici di tutti i seed/split/gruppi ----
-rds_files <- list.files(convergence_dir,
-                        pattern = "^whole_int_sym_potential\\.rds$",
-                        recursive = TRUE, full.names = TRUE)
+rds_files <- list.files(convergence_dir, pattern = "^whole_int_sym_potential\\.rds$", recursive = TRUE, full.names = TRUE)
 sym_all <- map_dfr(rds_files, readRDS) %>%
   mutate(pair = paste(resid_i, resid_j, sep = "-"))
 
-# ---- Correlazioni di Pearson a coppie tra i gruppi, per ogni seed e split ----
+# Compute Pearson correlation
 correlazioni_stats <- sym_all %>%
   group_by(seed, split) %>%
   group_modify(~{
@@ -275,7 +261,6 @@ correlazioni_stats <- sym_all %>%
   ungroup() %>%
   rename(split_num = split)
 
-# ---- Media sui seed ----
 aggregati <- correlazioni_stats %>%
   group_by(split_num) %>%
   summarise(
@@ -285,7 +270,6 @@ aggregati <- correlazioni_stats %>%
   ) %>%
   mutate(n_pdb = floor(n_total / split_num))
 
-# Pendenza dei segmenti della curva di saturazione (n_pdb crescente)
 aggregati <- aggregati %>%
   arrange(n_pdb) %>%
   mutate(slope = c(NA, diff(avg_mean) / diff(n_pdb)))
@@ -293,7 +277,6 @@ aggregati <- aggregati %>%
 print(aggregati)
 write.csv(aggregati, file = file.path(results_dir, "aggregati_sym.csv"), row.names = FALSE)
 
-# ---- Tema comune (sfondo bianco) ----
 tema_bianco <- theme_minimal() +
   theme(panel.background = element_rect(fill = "white", colour = NA),
         plot.background = element_rect(fill = "white", colour = NA),
@@ -301,7 +284,7 @@ tema_bianco <- theme_minimal() +
         axis.title = element_text(size = 14)
   )
 
-# ---- Grafico di saturazione: media delle correlazioni +- sd media (barre verticali) ----
+# Grafico di saturazione: media delle correlazioni +- SEM
 plot_saturation <- ggplot(aggregati, aes(x = n_pdb, y = avg_mean)) +
   geom_line(color = "darkorchid", linewidth = 1) +
   geom_point(color = "darkorchid", size = 2) +
@@ -317,10 +300,9 @@ plot_saturation <- ggplot(aggregati, aes(x = n_pdb, y = avg_mean)) +
 
 print(plot_saturation)
 
-ggsave(file.path(results_dir, "saturation_sym.png"),
-       plot = plot_saturation, width = 7, height = 5, dpi = 300, bg = "white")
+ggsave(file.path(results_dir, "saturation_sym.png"), plot = plot_saturation, width = 7, height = 5, dpi = 300, bg = "white")
 
-# ---- plot5: deviazione standard media in funzione del numero di PDB ----
+# SEM as a function of the PDB numbers
 plot5 <- ggplot(aggregati, aes(x = n_pdb, y = avg_sd)) +
   geom_line(color = "darkorchid", linewidth = 1) +
   geom_point(color = "darkorchid", size = 2) +
@@ -332,31 +314,4 @@ plot5 <- ggplot(aggregati, aes(x = n_pdb, y = avg_sd)) +
 
 print(plot5)
 
-
-ggsave(file.path(results_dir, "avg_sd_sym.png"),
-       plot = plot5, width = 7, height = 5, dpi = 300, bg = "white")
-
-# ---- plot6: pendenza dei segmenti del grafico di saturazione ----
-plot6 <- ggplot(filter(aggregati, !is.na(slope)), aes(x = n_pdb, y = slope)) +
-  geom_line(color = "darkorchid", linewidth = 1) +
-  geom_point(color = "darkorchid", size = 2) +
-  labs(
-    x = TeX("PDB files"),
-    y = TeX("Average correlation increase")
-  ) +
-  tema_bianco
-
-print(plot6)
-
-ggsave(file.path(results_dir, "slope_sym.png"),
-       plot = plot6, width = 7, height = 5, dpi = 300, bg = "white")
-
-ggsave(file.path(results_dir, "saturation_sym.pdf"),
-       plot = plot_saturation, width = 8, height = 6, device = cairo_pdf)
-
-ggsave(file.path(results_dir, "avg_sd_sym.pdf"),
-       plot = plot5, width = 8, height = 6, device = cairo_pdf)
-
-ggsave(file.path(results_dir, "slope_sym.pdf"),
-       plot = plot6, width = 8, height = 6, device = cairo_pdf)
-
+ggsave(file.path(results_dir, "avg_sd_sym.png"), plot = plot5, width = 7, height = 5, dpi = 300, bg = "white")
