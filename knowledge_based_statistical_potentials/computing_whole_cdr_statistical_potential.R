@@ -1,4 +1,4 @@
-#########################################################################################
+################################################################################
 # THIS SCRIPT COMPUTES AMINO ACID CONTACT MATRICES AND WHOLE-INTERFACE STATISTICAL POTENTIALS FROM A DIRECTORY OF PDB STRUCTURES. 
 # IT ANALYZES ANTIBODY–ANTIGEN INTERACTIONS BY:
 # 1) CALCULATING SIDE-CHAIN CENTROIDS AND CONTACT MATRICES
@@ -6,11 +6,11 @@
 # 3) SUMMARIZING CONTACT FREQUENCIES ACROSS ALL STRUCTURES
 # 4) COMPUTING ASYMMETRIC AND SYMMETRIC WHOLE-INTERFACE STATISTICAL POTENTIALS
 # 5) VISUALIZING THE RESULTS AS HEATMAPS.
-#########################################################################################
+################################################################################
 
-#########################################################################################
+################################################################################
 ### DECOMMENT FOR BATCH EXECUTION
-#########################################################################################
+################################################################################
 
 # ### Required libraries
 # pacman::p_load(bio3d, dplyr, future, furrr, purrr, progressr,
@@ -46,15 +46,14 @@
 # 
 # all_pdbs <- readLines(list_file)
 
-#########################################################################################
+################################################################################
 ### DECOMMENT FOR INTERACTIVE EXECUTION
-#########################################################################################
+################################################################################
 
 ### Required libraries
-pacman::p_load(bio3d, dplyr, future, furrr, purrr, progressr,
-               pheatmap, patchwork, ggplotify, reshape2, tidyr, data.table, ggplot2, viridisLite)
+pacman::p_load(bio3d, dplyr, future, furrr, purrr, progressr, pheatmap, patchwork, ggplotify, reshape2, tidyr, data.table, ggplot2, viridisLite)
 
-# Define the path to a custom function files (required for avoiding redundant numbering in chain and not only...)
+# Define the path to the custom function files 
 source("/Users/lorenzosisti/TiNDER/functions.R")
 
 ### Set up parallelization to speed up computation
@@ -67,7 +66,7 @@ pdb_dir <- "/Users/lorenzosisti/Downloads/database_settembre_renamed/"
 base_results_dir <- "/Users/lorenzosisti/TiNDER/data/pmf_whole_cdr_sippl_06_11/"
 dir.create(base_results_dir, showWarnings = FALSE)
 
-S <- 0.02
+S <- 0.02 # Dampening parameter for Sippl correction
 
 ### Parameters per representation
 REPR_PARAMS <- list(
@@ -84,24 +83,18 @@ REPR_LABELS <- c(
 )
 
 # Amino acids ordered according to the Kyte-Doolittle hydrophobicity scale
-amino_acids <- c("ARG", "LYS", "ASN", "ASP", "GLN", "GLU", "HIS", "PRO", "TYR", "TRP",
-                 "SER", "THR", "GLY", "ALA", "MET", "CYS", "PHE", "LEU", "VAL", "ILE")
+amino_acids <- c("ARG", "LYS", "ASN", "ASP", "GLN", "GLU", "HIS", "PRO", "TYR", "TRP", "SER", "THR", "GLY", "ALA", "MET", "CYS", "PHE", "LEU", "VAL", "ILE")
 
 set.seed(1234)
 
 all_pdbs <- list.files(pdb_dir, pattern = "*.pdb", recursive = TRUE, full.names = TRUE)
 
 # Diverging palette: purple -> white -> orange (white = 0)
-n_bins <- 51   # odd number so the central bin (containing 0) is exactly white
+n_bins <- 51
 pal_div <- colorRampPalette(c("darkorchid", "#FFFFFF", "darkorange"), space = "Lab")(n_bins)
+pal_orchid <- colorRampPalette(c("white", "darkorange"))(50)
 
-pal_orchid <- colorRampPalette(c("white", "darkorchid"))(50)
-
-# pdb_path <- "/Users/lorenzosisti/Downloads/database_settembre_renamed//9rm2.pdb" # Just for single-path testing
-
-#########################################################################################
-#########################################################################################
-#########################################################################################
+################################################################################
 
 plasma_transparent <- grDevices::adjustcolor(
   viridisLite::plasma(50, direction = -1), alpha.f = 0.75
@@ -110,27 +103,30 @@ plasma_transparent <- grDevices::adjustcolor(
 ### Generate a contacts dataframe 
 ### N.B. This function relies on the renumber_ab_chains() function (see functions.R)
 gen_df_contacts <- function(pdb_path, representation = "sc_centroid") {
+  
   aa <- aa.table$aa3[1:20]
   cutoff <- REPR_PARAMS[[representation]]$cutoff
   file_name <- basename(pdb_path)
+  
   tryCatch({
+    
     pdb_aus <- read.pdb(pdb_path)
-    renumbered_df <- renumber_ab_chains(pdb_aus, pdb_path,
-                                        log_file = file.path(base_results_dir, "errors.log"),
-                                        representation = representation)
+    renumbered_df <- renumber_ab_chains(pdb_aus, pdb_path, log_file = file.path(base_results_dir, "errors.log"), representation = representation)
+    
     if (!renumbered_df$ok) {
       return(list(ok = FALSE, filename = file_name, path = pdb_path, error = renumbered_df$error))
     }
+    
     dt_coord <- as.data.table(renumbered_df$df_coord_renumbered)
     
     if (representation == "all_atom") {
-      # One point per ATOM (no centroids)
+      # One point per ATOM 
       dt_points <- dt_coord[, .(chain, resno, resid, region, x, y, z)]
     } else {
       # One point per RESIDUE (side-chain centroid, or the CA itself)
-      dt_points <- dt_coord[, .(x = mean(x), y = mean(y), z = mean(z)),
-                            by = .(chain, resno, resid, region)]
+      dt_points <- dt_coord[, .(x = mean(x), y = mean(y), z = mean(z)), by = .(chain, resno, resid, region)]
     }
+    
     dt_ab <- dt_points[chain %in% c("H", "L")]
     dt_ag <- dt_points[!chain %in% c("H", "L")]
     
@@ -154,9 +150,6 @@ gen_df_contacts <- function(pdb_path, representation = "sc_centroid") {
     return(list(ok = FALSE, filename = file_name, path = pdb_path, error = e$message))
   })
 }
-
-
-### ADDING ###
 
 for (repr in names(REPR_PARAMS)) {
   
@@ -280,17 +273,17 @@ for (repr in names(REPR_PARAMS)) {
       df_contacts <- df_contacts[region_ab == part]
     }
     
-    # Etichetta non ordinata per ogni contatto: resid_i <= resid_j alfabeticamente
+    # Unordered label for each contact: resid_i <= resid_j alphabetically
     df_contacts <- df_contacts |>
       _[, `:=`(
         resid_i = fifelse(resid_ab <= resid_ag, resid_ab, resid_ag),
         resid_j = fifelse(resid_ab <= resid_ag, resid_ag, resid_ab)
       )]
     
-    # F(x,y): frequenza osservata della coppia non ordinata
+    # F(x,y): observed frequency of the unordered pair
     df_fxy <- df_contacts[, .(count = .N), by = .(resid_i, resid_j)][, freq := count / sum(count)]
     
-    # F(x): UNICA distribuzione marginale, ottenuta mettendo insieme ab e ag
+    # F(x): SINGLE marginal distribution, obtained by putting together ab and ag
     df_pool <- rbindlist(list(
       df_contacts[, .(resid = resid_ab)],
       df_contacts[, .(resid = resid_ag)]
@@ -371,7 +364,7 @@ for (repr in names(REPR_PARAMS)) {
     return(mat)
   }
   
-  ### Generate and save the matrices .png
+  # Generate and save the matrices .png
   plot_potential_heatmap <- function(df_potential,
                                      part_name,
                                      symmetric  = FALSE,
@@ -433,10 +426,6 @@ for (repr in names(REPR_PARAMS)) {
     return(gg_heatmap)
   }
   
-  # Color limit shared among matrices, for better visual comparisons
-  #lim_asym <- max(abs(df_potential_combined$potential), na.rm = TRUE)
-  #lim_sym  <- max(abs(df_sym_potential_combined$potential), na.rm = TRUE)
-  
   # Fixed limit: color scale saturates at +/- 1.5
   lim_asym <- 1.5
   lim_sym  <- 1.5
@@ -474,32 +463,57 @@ for (repr in names(REPR_PARAMS)) {
   }
   
   plot_correlation_heatmap <- function(cor_matrix, title, file_name, save_dir = results_dir,
-                                       lim_min = 0, lim_max = 1) {
-    # Uppercase axis labels: h1 -> H1, all -> ALL
+                                       lim_min = 0, lim_max = 1,
+                                       gamma = 4,
+                                       n_col = 100,
+                                       pal_ends = c("white", "darkorange")) {
     rownames(cor_matrix) <- toupper(rownames(cor_matrix))
     colnames(cor_matrix) <- toupper(colnames(cor_matrix))
     
-    p <- pheatmap(cor_matrix,
-                  color = pal_orchid,
-                  breaks = seq(lim_min, lim_max, length.out = 51),
-                  display_numbers = TRUE,
-                  number_format = "%.2f",
-                  number_color = "black",     # numbers in black
+    # Palette with exactly n_col colors -> length(breaks) == length(colors) + 1
+    pal <- colorRampPalette(pal_ends)(n_col)
+    
+    # Non-linear breaks: color intensity = r^gamma
+    u <- seq(0, 1, length.out = n_col + 1)
+    breaks_nl <- lim_min + (lim_max - lim_min) * u^(1 / gamma)
+    
+    # Matrix to plot: diagonal set to NA -> drawn with na_col (white)
+    mat_plot <- cor_matrix
+    diag(mat_plot) <- NA
+    
+    # Cell labels: empty on the diagonal
+    lab_mat <- matrix(sprintf("%.2f", cor_matrix), nrow = nrow(cor_matrix),
+                      dimnames = dimnames(cor_matrix))
+    diag(lab_mat) <- ""
+    
+    # White numbers on dark cells, black on light ones (NA diagonal -> black, label is empty anyway)
+    r_clamped <- pmin(pmax(mat_plot, lim_min), lim_max)
+    intensity <- ((r_clamped - lim_min) / (lim_max - lim_min))^gamma
+    num_cols  <- ifelse(!is.na(as.vector(intensity)) & as.vector(intensity) > 0.55,
+                        "white", "black")
+    
+    p <- pheatmap(mat_plot,
+                  color = pal,
+                  breaks = breaks_nl,
+                  na_col = "white",
+                  legend_breaks = seq(lim_min, lim_max, by = 0.2),
+                  display_numbers = lab_mat,
                   fontsize_number = 11,
-                  angle_col = 0,              # horizontal column labels
+                  angle_col = 0,
                   cluster_rows = FALSE,
                   cluster_cols = FALSE,
+                  border_color = "white",
                   main = title,
                   silent = TRUE)
     
-    # Bold numbers: pheatmap has no argument for it, so edit the gtable
-    idx <- which(sapply(p$gtable$grobs, function(g) inherits(g, "text") &&
-                          !is.null(g$name) && grepl("^matrix", g$name)))
-    for (i in idx) {
-      p$gtable$grobs[[i]]$gp <- grid::gpar(
-        fontface = "bold", col = "black",
-        fontsize = p$gtable$grobs[[i]]$gp$fontsize
-      )
+    # Bold numbers + per-cell color
+    m_idx <- which(p$gtable$layout$name == "matrix")
+    g <- p$gtable$grobs[[m_idx]]
+    t_idx <- which(vapply(g$children, inherits, logical(1), "text"))
+    if (length(t_idx) == 1) {
+      g$children[[t_idx]]$gp <- grid::gpar(fontface = "bold", col = num_cols,
+                                           fontsize = g$children[[t_idx]]$gp$fontsize)
+      p$gtable$grobs[[m_idx]] <- g
     }
     
     ggsave(filename = file.path(save_dir, file_name),
